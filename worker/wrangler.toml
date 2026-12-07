@@ -7,3 +7,11 @@ preview_urls = false
 [vars]
 # The only website that may use this Worker. Change it if you fork the project.
 ALLOWED_ORIGIN = "https://buracc.github.io"
+
+[[durable_objects.bindings]]
+name = "FEED"
+class_name = "FeedObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FeedObject"]

@@ -8,6 +8,7 @@ A map of the public charging points in the Netherlands that shows which ones are
 
 - Search for an address or use your location to see what is free nearby, nearest first.
 - Filter on plug, power and distance.
+- Open a place to see each charger: free, in use or out of order, its plugs and power, and the opening hours.
 - Get an alert when a full location nearby, or one you chose, has a free charger again. Keep the page open for this.
 
 The data is [NDW open data](https://opendata.ndw.nu/). NDW publishes a new file every minute.
@@ -22,7 +23,7 @@ node server.mjs
 
 Then open http://localhost:4780.
 
-Your own copy shows more than the public site, because it reads NDW's detailed file: the status of each charger (in use, out of order, not known), town names, opening hours and parking information. That file is about 16 MB per update, and is only downloaded while the page is open.
+It shows the same as the public site, but gets the data from NDW itself. That is a download of about 16 MB per update, and only happens while the page is open.
 
 | Environment variable | Default | Meaning |
 |---|---|---|
@@ -36,7 +37,15 @@ Your own copy shows more than the public site, because it reads NDW's detailed f
 NDW open data  ->  Cloudflare Worker  ->  page on GitHub Pages
 ```
 
-Browsers may not read opendata.ndw.nu directly, because it sends no CORS headers. The Worker in [`worker/`](worker/) passes on NDW's summary file (about 4.5 MB). It keeps its own copy, so NDW gets about one request a minute per Cloudflare location, however many people have the page open.
+Browsers may not read opendata.ndw.nu directly, because it sends no CORS headers. NDW's file is also large: about 16 MB, or 190 MB unpacked. The Worker in [`worker/`](worker/) reads it and makes small files for the page:
+
+| File | Size | When the page gets it |
+|---|---|---|
+| Status of every charger | about 40 kB | every update |
+| Addresses, coordinates and plugs | about 3.3 MB | on the first visit, and again about once a day |
+| Details of the place you open | about 20 kB | when you open it |
+
+This happens in one place (a Durable Object), so NDW gets at most one request a minute, however many people have the page open. When nobody has it open, NDW gets none. The local version uses the same code, in [`shared/`](shared/).
 
 The Worker only answers the website in `ALLOWED_ORIGIN`. Its address is not in the source code, and the local version does not use it. If you fork this project, please use your own Worker:
 
@@ -56,7 +65,6 @@ The Worker only answers the website in `ALLOWED_ORIGIN`. Its address is not in t
 ## Good to know
 
 - Statuses come from the charging companies. NDW does not guarantee that they are complete or correct, and neither does this project.
-- The public site cannot tell "in use" from "out of order": it only knows how many chargers are free.
 - Addresses you search for go to [PDOK](https://www.pdok.nl/), the Dutch government's address service. Your location stays in your browser, but the map tiles you load show [OpenFreeMap](https://openfreemap.org/) roughly where you are looking.
 
 ## Credits

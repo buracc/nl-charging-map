@@ -1,47 +1,26 @@
 // Cloudflare Worker for the public site on GitHub Pages.
 //
-// opendata.ndw.nu does not send CORS headers, so a web page cannot read it.
-// This passes on one file, unchanged, to one website. The local version of
-// the project (server.mjs) does not use it.
-//
-// NDW writes a new file every minute and refuses bursts of requests (429), so
-// visitors never cause a request to NDW directly. They get our own copy, and
-// NDW is asked for a new one at most once a minute per Cloudflare location.
+// One Durable Object downloads NDW's file, at most once a minute for the whole
+// site, and turns it into small files (shared/feed.mjs). The Worker hands those
+// to one website. The local version of the project does not use this.
 
-const FEED = 'https://opendata.ndw.nu/charging_point_locations.geojson.gz';
+import { DurableObject } from 'cloudflare:workers';
+import { Feed, FILE_NAME } from '../shared/feed.mjs';
 
-// Names in Cloudflare's cache, not real addresses.
-const COPY = 'https://cache.internal/copy';    // the last good file, kept for an hour
-const ASKED = 'https://cache.internal/asked';  // exists while NDW must not be asked again
+export class FeedObject extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.feed = new Feed({
+      get: (key) => ctx.storage.get(key),
+      put: (entries) => ctx.storage.put(entries),
+      delete: (keys) => ctx.storage.delete(keys),
+    });
+  }
 
-// New files appear on the minute; allow NDW 8 seconds to finish writing.
-const secondsUntilNextFile = () => 60 - ((Math.floor(Date.now() / 1000) - 8) % 60);
-
-async function latestFile(ctx) {
-  const cache = caches.default;
-  const [copy, asked] = await Promise.all([cache.match(COPY), cache.match(ASKED)]);
-  if (asked) return { file: copy, source: 'cache' };
-
-  // Claim this minute before asking, so visitors arriving meanwhile get the copy.
-  // It also holds when NDW refuses: no retries until the next file is due.
-  await cache.put(ASKED, new Response('', { headers: { 'Cache-Control': `max-age=${secondsUntilNextFile()}` } }));
-  try {
-    // no-store: Cloudflare would otherwise keep .gz files for hours by itself.
-    const upstream = await fetch(FEED, { cache: 'no-store' });
-    if (!upstream.ok) {
-      await upstream.body?.cancel();
-      throw new Error(`NDW answered ${upstream.status}`);
-    }
-    const headers = new Headers({ 'Cache-Control': 'max-age=3600' });
-    for (const name of ['ETag', 'Last-Modified', 'Content-Length']) {
-      if (upstream.headers.has(name)) headers.set(name, upstream.headers.get(name));
-    }
-    const file = new Response(upstream.body, { headers });
-    ctx.waitUntil(cache.put(COPY, file.clone()));
-    return { file, source: 'NDW' };
-  } catch (err) {
-    console.error(err.message);
-    return { file: copy, source: 'cache' };
+  async fetch(request) {
+    const file = await this.feed.file(new URL(request.url).pathname.slice(1));
+    if (!file) return new Response(null, { status: 404 });
+    return new Response(file.body, { headers: { 'Cache-Control': `max-age=${file.maxAge}` } });
   }
 }
 
@@ -52,28 +31,27 @@ export default {
     if (request.headers.get('Origin') !== env.ALLOWED_ORIGIN) {
       return new Response(`This endpoint only serves ${env.ALLOWED_ORIGIN}\n`, { status: 403 });
     }
-
-    const headers = new Headers({
-      'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN,
-      'Access-Control-Expose-Headers': 'Last-Modified',
-      'Vary': 'Origin',
-      'Cache-Control': 'no-cache', // browsers may keep the file, but must ask if it changed
-    });
+    const headers = new Headers({ 'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN, 'Vary': 'Origin' });
     if (request.method !== 'GET') return new Response('GET only\n', { status: 405, headers });
+    const path = new URL(request.url).pathname.slice(1);
+    if (!FILE_NAME.test(path)) return new Response('Not found\n', { status: 404, headers });
 
-    const { file, source } = await latestFile(ctx);
-    if (!file) return new Response('NDW is not available right now\n', { status: 503, headers });
+    // Cloudflare keeps a copy near the visitors for as long as the file stays right.
+    const key = `https://files.internal/${path}`; // a name in the cache, not a real address
+    let file = await caches.default.match(key);
+    if (!file) {
+      const object = env.FEED.get(env.FEED.idFromName('nl'), { locationHint: 'weur' });
+      file = await object.fetch(key);
+      if (file.ok) ctx.waitUntil(caches.default.put(key, file.clone()));
+    }
+    if (!file.ok) {
+      return path === 'live'
+        ? new Response('NDW is not available right now\n', { status: 503, headers })
+        : new Response('Not found\n', { status: 404, headers });
+    }
 
-    headers.set('X-Source', source);
-    for (const name of ['ETag', 'Last-Modified']) {
-      if (file.headers.has(name)) headers.set(name, file.headers.get(name));
-    }
-    const etag = file.headers.get('ETag')?.replace(/^W\//, '');
-    // When the file is new it must be read to the end, or the copy is not stored.
-    if (etag && source === 'cache' && request.headers.get('If-None-Match')?.includes(etag)) {
-      await file.body?.cancel();
-      return new Response(null, { status: 304, headers });
-    }
+    // Places and details have a version in their address, so browsers can keep them.
+    headers.set('Cache-Control', /^(places|details)/.test(path) ? 'public, max-age=86400, immutable' : 'no-store');
     headers.set('Content-Type', 'application/gzip'); // the page unpacks it
     return new Response(file.body, { headers });
   },

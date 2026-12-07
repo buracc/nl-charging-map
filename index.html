@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Charging points</title>
-<!-- Empty for the local server (server.mjs). build-site.mjs fills these in for the public site. -->
+<!-- Where the data is (empty: ./data) and how often to ask for it. Filled in by server.mjs and build-site.mjs. -->
 <meta name="data-url" content="">
 <meta name="poll-minutes" content="">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%230a7350'/><path d='M18 5 8 18h7l-1 9 10-13h-7z' fill='white'/></svg>">
@@ -133,9 +133,9 @@
   <button id="here" class="btn" hidden>Search around here</button>
   <div id="legend">
     <div><span class="badge free">2</span> Free chargers</div>
-    <div><span class="badge busy">0</span> <span id="legendBusy">All in use</span></div>
-    <div class="localOnly"><span class="badge out">×</span> Out of service</div>
-    <div class="localOnly"><span class="badge unknown">?</span> Status not known</div>
+    <div><span class="badge busy">0</span> All in use</div>
+    <div><span class="badge out">×</span> Out of service</div>
+    <div><span class="badge unknown">?</span> Status not known</div>
   </div>
   <div id="loading">Getting the latest statuses from NDW…</div>
 </main>
@@ -143,15 +143,9 @@
 <script type="module">
 const $ = (id) => document.getElementById(id);
 
-// Two ways to get the data:
-// - local: server.mjs reads NDW's detailed file, with a status for every charger
-// - public site: a Cloudflare Worker passes on NDW's smaller summary file, which
-//   only says how many chargers are free, not why the others are not
-const RELAY = document.querySelector('meta[name="data-url"]').content;
-const POLL_MINUTES = Number(document.querySelector('meta[name="poll-minutes"]').content) || 1; // public site only
-const NONE_FREE = RELAY ? 'None free' : 'All in use';
-$('legendBusy').textContent = NONE_FREE;
-if (RELAY) document.querySelectorAll('.localOnly').forEach((node) => { node.hidden = true; });
+const setting = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const DATA = new URL(setting('data-url') || 'data', location.href).href.replace(/\/$/, '');
+const POLL_MINUTES = Number(setting('poll-minutes')) || 1;
 
 // Feed text comes from many operators, so it only ever goes in as text.
 function el(tag, props = {}, ...children) {
@@ -175,7 +169,7 @@ const save = () => { try { localStorage.setItem('charging-map', JSON.stringify(s
 
 let points = [];
 let byId = new Map();
-let feed = { dataTime: null, error: null, every: POLL_MINUTES, offline: false };
+let loadError = null;         // why the last update failed, if it did
 let shownDataTime = null;
 let selectedId = null;
 let stack = null;             // ids sharing one spot, when such a spot was clicked
@@ -199,55 +193,96 @@ function recount(p) {
 
 function rememberFree() { for (const p of points) lastFree.set(p.id, p.free); }
 
-async function readServer() {
-  const res = await fetch('/api/points');
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
-  return data;
-}
+// Reading and combining the files takes a moment, so it happens in a background
+// thread and the page stays responsive. See shared/feed.mjs for what the files are.
+function dataThread() {
+  const SHARD = 600; // the same number as in shared/feed.mjs
+  const SLOT = { A: 0, C: 1, B: 1, R: 1, O: 2, I: 2 }; // free, in use, out of service; anything else is not known
+  let live = null, places = null, starts = null, version = null;
 
-// Unpacking ~40 MB of JSON would freeze the page, so it happens in a background thread.
-function relayThread() {
-  const plugOf = (type = '') => (type.startsWith('IEC_62196_T2_COMBO') ? 'CCS' : type === 'IEC_62196_T2' ? 'Type 2' : type === 'CHADEMO' ? 'CHAdeMO' : 'Other');
-  let previous = null;
-  onmessage = async ({ data: url }) => {
+  async function read(url) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(45_000) }); // a stuck download must not stop updates
+    if (!res.ok) throw new Error((await res.text()).trim() || `error ${res.status}`);
+    return new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).json();
+  }
+
+  // Chargers with identical plugs are counted together, so the page can filter on
+  // plug and power and still get correct numbers.
+  function point([id, lon, lat, address, city, operator, chargers], status) {
+    const groups = new Map();
+    chargers.forEach((plugs, i) => {
+      const key = plugs.join();
+      if (!groups.has(key)) groups.set(key, [plugs, [0, 0, 0, 0]]);
+      groups.get(key)[1][SLOT[status[i]] ?? 3]++;
+    });
+    return { id, lon, lat, address, city, operator, groups: [...groups.values()] };
+  }
+
+  async function load(base) {
+    const next = await read(`${base}/live`);
+    if (next.dataTime === live?.dataTime) return { dataTime: next.dataTime };
+    if (next.version !== version) {
+      places = await read(`${base}/places/${next.version}`);
+      version = next.version;
+      starts = [0];
+      for (const p of places) starts.push(starts.at(-1) + p[6].length);
+    }
+    live = next;
+    const points = [];
+    places.forEach((p, i) => {
+      const status = live.status.slice(starts[i], starts[i + 1]);
+      if (status[0] !== 'X') points.push(point(p, status)); // X: gone, or changed and in `extra`
+    });
+    for (const e of live.extra) points.push(point(e.place, e.status));
+    return { dataTime: live.dataTime, points };
+  }
+
+  async function detail(base, id) {
+    const combine = (place, details, status, updated) => ({
+      ...details,
+      chargers: details.chargers.map(([ref, cable], i) => ({ ref, cable, plugs: place[6][i], status: status[i], updated: updated[i] })),
+    });
+    const extra = live.extra.find((e) => e.place[0] === id);
+    if (extra) return combine(extra.place, extra.details, extra.status, extra.updated);
+    const i = places.findIndex((p) => p[0] === id), n = Math.floor(i / SHARD), offset = starts[n * SHARD];
+    const [place, status, from, to] = [places[i], live.status.slice(starts[i], starts[i + 1]), starts[i] - offset, starts[i + 1] - offset];
+    const [details, times] = await Promise.all([read(`${base}/details/${version}/${n}`), read(`${base}/times/${version}/${n}`)]);
+    return combine(place, details[i % SHARD], status, times.slice(from, to));
+  }
+
+  onmessage = async ({ data: { call, base, id } }) => {
     try {
-      const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(45_000) }); // a stuck download must not stop updates
-      if (!res.ok) throw new Error((await res.text()).trim() || `error ${res.status}`);
-      const dataTime = new Date(res.headers.get('Last-Modified') || Date.now()).toISOString();
-      if (dataTime === previous) { await res.body.cancel(); return postMessage({ dataTime }); }
-      const { features } = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).json();
-      const points = [];
-      for (const { id, geometry, properties: p } of features) {
-        const [lon, lat] = geometry?.coordinates || [];
-        if (!(lat > 50.7 && lat < 53.7 && lon > 3.2 && lon < 7.3) || !p.availabilities?.length) continue;
-        const groups = p.availabilities.map((a) => [[[plugOf(a.connector_type), Math.round((a.power_max || 0) / 100) / 10]],
-          [a.available, a.total - a.available, 0, 0], a.connector_format === 'CABLE']);
-        points.push([id, lon, lat, p.address, null, p.operator_name || p.suboperator_name || p.owner_name || p.cpo_id, groups, p.last_updated]);
-      }
-      if (!points.length) throw new Error('NDW sent an empty file');
-      previous = dataTime;
-      postMessage({ dataTime, points });
-    } catch (err) { postMessage({ error: err.message }); }
+      postMessage({ call, result: await (id ? detail(base, id) : load(base)) });
+    } catch (err) {
+      postMessage({ call, error: err instanceof TypeError ? 'no connection' : err.message });
+    }
   };
 }
-let thread = null;
-function readRelay() {
-  thread ??= new Worker(URL.createObjectURL(new Blob([`(${relayThread})()`], { type: 'text/javascript' })));
+
+let thread = null, calls = 0;
+const waiting = new Map();
+function ask(id) {
+  if (!thread) {
+    thread = new Worker(URL.createObjectURL(new Blob([`(${dataThread})()`], { type: 'text/javascript' })));
+    thread.onmessage = ({ data: { call, result, error } }) => {
+      const { resolve, reject } = waiting.get(call);
+      waiting.delete(call);
+      if (error) reject(new Error(error)); else resolve(result);
+    };
+  }
   return new Promise((resolve, reject) => {
-    thread.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
-    thread.onerror = () => reject(new Error('this browser cannot read the data'));
-    thread.postMessage(RELAY);
+    waiting.set(++calls, { resolve, reject });
+    thread.postMessage({ call: calls, base: DATA, id });
   });
 }
 
 async function loadPoints() {
-  const data = await (RELAY ? readRelay() : readServer());
+  const data = await ask();
   if (data.dataTime === shownDataTime) return;
   const first = !shownDataTime;
   shownDataTime = data.dataTime;
 
-  points = data.points.map(([id, lon, lat, address, city, operator, groups, updated]) => ({ id, lon, lat, address, city, operator, groups, updated }));
+  points = data.points;
   byId = new Map(points.map((p) => [p.id, p]));
   points.forEach(recount);
   if (!first) checkAlerts();
@@ -257,68 +292,47 @@ async function loadPoints() {
   render();
 }
 
-let loading = false, loadAgain = false;
 async function update() {
-  if (loading) { loadAgain = true; return; }
-  loading = true;
   try {
     await loadPoints();
-    if (RELAY) feed.error = null;
+    loadError = null;
   } catch (err) {
-    if (RELAY) feed.error = err.message;
+    loadError = err.message;
     if (!points.length) $('loading').textContent = `Could not load the charging points (${err.message}). This page keeps trying.`;
   }
-  loading = false;
-  if (loadAgain) { loadAgain = false; update(); }
 }
 
-function followServer() {
-  const events = new EventSource('/api/events');
-  events.onmessage = (e) => {
-    feed = { ...JSON.parse(e.data), offline: false };
-    if (feed.dataTime !== shownDataTime || !points.length) update();
-    renderFreshness();
-  };
-  events.onerror = () => { feed.offline = true; renderFreshness(); };
-}
-
-// NDW writes on the minute and the Worker fetches the new file from 8 seconds
-// later. Ask 15 to 25 seconds past the minute, so visitors are spread out.
+// NDW writes on the minute and is asked for the new file from 8 seconds later. Ask 15 to 25 seconds past the minute, so visitors are spread out.
 const MINUTE = 60_000;
 const alertsOn = () => settings.areaAlert || Object.keys(settings.watched).length > 0;
-let pollTimer;
-async function followRelay() {
+let pollTimer, polling = false;
+async function poll() {
   clearTimeout(pollTimer);
+  if (polling) return;
   // Nobody is looking and no alert is set: save data until the page is visible again.
   if (document.hidden && !alertsOn() && points.length) return;
+  polling = true;
   await update();
+  polling = false;
   renderFreshness();
-  schedulePoll();
-}
-function schedulePoll() {
-  clearTimeout(pollTimer);
-  const minutes = feed.error ? 1 : POLL_MINUTES;
+  const minutes = loadError ? 1 : POLL_MINUTES;
   const next = (Math.floor(Date.now() / MINUTE) + minutes) * MINUTE + 15_000 + Math.random() * 10_000;
-  // Nothing to show yet: try again soon. The Worker makes sure NDW does not notice.
-  pollTimer = setTimeout(followRelay, points.length ? next - Date.now() : 8_000);
+  // Nothing to show yet: try again soon. That does not lead to more requests to NDW.
+  pollTimer = setTimeout(poll, points.length ? next - Date.now() : 8_000);
 }
-if (RELAY) {
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && shownDataTime && Date.now() - Date.parse(shownDataTime) > (POLL_MINUTES + 0.5) * MINUTE) followRelay();
-  });
-}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && shownDataTime && Date.now() - Date.parse(shownDataTime) > (POLL_MINUTES + 0.5) * MINUTE) poll();
+});
 setInterval(renderFreshness, 15_000);
 
 function renderFreshness() {
-  const box = $('freshness');
-  if (!shownDataTime && !feed.offline) return;
-  const minutes = shownDataTime ? Math.floor((Date.now() - Date.parse(shownDataTime)) / 60_000) : 0;
-  const time = shownDataTime && new Date(shownDataTime).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  const old = minutes >= feed.every + 3;
-  box.classList.toggle('warn', feed.offline || old);
-  box.textContent = feed.offline ? `Not updating: the local server is not running.${time ? ` Statuses are from ${time}.` : ''}`
-    : old ? `Statuses are ${minutes} minutes old${feed.error ? `: ${feed.error}` : ''}.`
-    : `Statuses from ${time}, updated every ${feed.every === 1 ? 'minute' : `${feed.every} minutes`}`;
+  if (!shownDataTime) return;
+  const minutes = Math.floor((Date.now() - Date.parse(shownDataTime)) / MINUTE);
+  const time = new Date(shownDataTime).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const old = minutes >= POLL_MINUTES + 3;
+  $('freshness').classList.toggle('warn', old);
+  $('freshness').textContent = old ? `Statuses are ${minutes} minutes old${loadError ? `: ${loadError}` : ''}.`
+    : `Statuses from ${time}, updated every ${POLL_MINUTES === 1 ? 'minute' : `${POLL_MINUTES} minutes`}`;
 }
 
 // ------------------------------------------------------------------ geometry
@@ -409,10 +423,10 @@ function plugSummary(p) {
   for (const [plugs] of p.groups) for (const [plug, kw] of plugs) best.set(plug, Math.max(best.get(plug) || 0, kw));
   return [...best].sort((a, b) => b[1] - a[1]).map(([plug, kw]) => `${plug}${kw ? ` ${Math.round(kw)} kW` : ''}`).join(', ');
 }
-const placeName = (p) => (p.city ? `${p.address}, ${p.city}` : p.address);
+const placeName = (p) => [p.address, p.city].filter(Boolean).join(', ');
 function countText(p) {
   const s = stateOf(p);
-  return s === 'free' ? `${p.free} of ${sum(p)} free` : s === 'busy' ? NONE_FREE : s === 'out' ? 'Out of service' : 'Status not known';
+  return s === 'free' ? `${p.free} of ${sum(p)} free` : s === 'busy' ? 'All in use' : s === 'out' ? 'Out of service' : 'Status not known';
 }
 function row(p, aside) {
   const d = settings.origin && metres(settings.origin, p);
@@ -484,7 +498,7 @@ function renderResults() {
       for (const p of points) if (p.match && p.free) { const d = metres(settings.origin, p); if (!best || d < best.d) best = { p, d }; }
       if (best) out.push(el('h3', { textContent: 'Nearest free one' }), row(best.p));
     }
-    out.push(...group('Free now', free), ...group(NONE_FREE, busy), ...group('Out of service or status not known', rest));
+    out.push(...group('Free now', free), ...group('All in use', busy), ...group('Out of service or status not known', rest));
   }
 
   if (watched.length) {
@@ -496,12 +510,11 @@ function renderResults() {
 }
 
 const STATUS = {
-  AVAILABLE: ['free', 'Free'], CHARGING: ['busy', 'In use'], BLOCKED: ['busy', 'Blocked'], RESERVED: ['busy', 'Reserved'],
-  OUTOFORDER: ['out', 'Out of order'], INOPERATIVE: ['out', 'Out of service'], UNKNOWN: ['unknown', 'Status not known'],
+  A: ['free', 'Free'], C: ['busy', 'In use'], B: ['busy', 'Blocked'], R: ['busy', 'Reserved'],
+  O: ['out', 'Out of order'], I: ['out', 'Out of service'], U: ['unknown', 'Status not known'],
 };
-function ago(iso) {
-  const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
-  if (Number.isNaN(m)) return '';
+function ago(seconds) {
+  const m = Math.max(0, Math.round((Date.now() / 1000 - seconds) / 60));
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 }
 function hoursText(hours) {
@@ -517,15 +530,6 @@ function hoursText(hours) {
 }
 const PARKING = { ON_STREET: 'On the street', PARKING_LOT: 'Car park', PARKING_GARAGE: 'Parking garage', UNDERGROUND_GARAGE: 'Underground garage', ON_DRIVEWAY: 'On a driveway', ALONG_MOTORWAY: 'Along the motorway' };
 
-// The public site knows counts per kind of plug, not the state of each charger.
-function summaryRows(p) {
-  return [...p.groups.map(([[[plug, kw]], [free, notFree], cable]) => el('div', { className: 'evse' },
-    el('span', { className: `dot ${free ? 'free' : 'busy'}` }),
-    el('div', {}, el('strong', { textContent: free ? `${free} of ${free + notFree} free` : 'None free' }),
-      el('div', { className: 'muted', textContent: `${plug}${kw ? ` ${kw} kW` : ''}${cable ? ', fixed cable' : ', bring your cable'}` })))),
-  el('p', { className: 'muted', textContent: `Last updated by the operator ${ago(p.updated)}. Chargers that are not free can be in use or out of order.` })];
-}
-
 async function renderDetail() {
   const id = selectedId, p = byId.get(id);
   if (!p) {
@@ -534,7 +538,7 @@ async function renderDetail() {
     return;
   }
   let d = null;
-  if (!RELAY) try { const res = await fetch(`/api/location?id=${encodeURIComponent(id)}`); if (res.ok) d = await res.json(); } catch { /* shown below */ }
+  try { d = await ask(id); } catch { /* shown below */ }
   if (selectedId !== id) return;
 
   const watching = !!settings.watched[id];
@@ -548,24 +552,24 @@ async function renderDetail() {
       el('a', { className: 'btn primary', target: '_blank', rel: 'noopener', textContent: 'Directions', href: `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${p.lat},${p.lon}` }),
       el('button', { className: 'btn', textContent: watching ? 'Stop watching' : p.free ? 'Watch this location' : 'Alert me when free', onclick: () => toggleWatch(p) })),
     ...facts.map((f) => el('p', { textContent: f })),
-    el('h3', { textContent: d ? `Chargers (${d.evses.length})` : 'Chargers' }),
-    ...(RELAY ? summaryRows(p) : d ? d.evses.map((e) => {
-      const [cls, label] = STATUS[e.status] || STATUS.UNKNOWN;
+    el('h3', { textContent: d ? `Chargers (${d.chargers.length})` : 'Chargers' }),
+    ...(d ? d.chargers.map((e) => {
+      const [cls, label] = STATUS[e.status] || STATUS.U;
       return el('div', { className: 'evse' }, el('span', { className: `dot ${cls}` }),
         el('div', {}, el('strong', { textContent: label }),
           el('div', { className: 'muted', textContent: `${e.plugs.map(([plug, kw]) => `${plug}${kw ? ` ${kw} kW` : ''}`).join(' or ')}${e.cable ? ', fixed cable' : ', bring your cable'}` }),
-          el('div', { className: 'muted id', textContent: e.ref || e.id || '' })),
-        el('span', { className: 'muted', title: 'When the operator last updated this charger', textContent: `updated ${ago(e.updated)}` }));
+          el('div', { className: 'muted id', textContent: e.ref })),
+        el('span', { className: 'muted', title: 'When the operator last updated this charger', textContent: e.updated ? `updated ${ago(e.updated)}` : '' }));
     }) : [el('p', { className: 'muted', textContent: 'Could not load the individual chargers. The next update tries again.' })]));
 }
 
 function select(id, { move = true } = {}) {
   selectedId = id;
-  if (id) $('content').scrollTop = 0;
   const p = byId.get(id);
   if (p && move) map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 16) });
   drawSelection();
   render();
+  if (id) $('detail').scrollIntoView({ block: 'start' }); // it can be below a long list of alerts
 }
 
 // ----------------------------------------------------------------------- map
@@ -745,7 +749,7 @@ $('onlyFree').onchange = () => { settings.onlyFree = $('onlyFree').checked; save
 $('areaAlert').onchange = () => { settings.areaAlert = $('areaAlert').checked; save(); if (settings.areaAlert) enableAlerts(); else note(''); };
 
 render();
-if (RELAY) followRelay(); else followServer();
+poll();
 </script>
 </body>
 </html>
