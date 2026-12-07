@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charging points</title>
+<!-- Empty for the local server (server.mjs). build-site.mjs fills these in for the public site. -->
+<meta name="data-url" content="">
+<meta name="poll-minutes" content="">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%230a7350'/><path d='M18 5 8 18h7l-1 9 10-13h-7z' fill='white'/></svg>">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css" integrity="sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK" crossorigin="anonymous">
+<script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js" integrity="sha384-nXMl9YiLoSG5KBPTFgvxVuIqQQcqIvo0bFrvoEaGJC6r7IibIzF1S36Zbf/sKBtL" crossorigin="anonymous"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #17211d; --muted: #5a6660; --line: #dde3df; --bg: #fff; --tint: #f3f6f4;
+    --free: #0a7350; --busy: #f2a33a; --busy-ink: #8a4b00; --out: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 380px minmax(0, 1fr);
+         font: 15px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--free); outline-offset: 2px; }
+
+  #panel { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  #controls { padding: 16px; border-bottom: 1px solid var(--line); display: grid; gap: 12px; }
+  #content { flex: 1; overflow-y: auto; padding: 16px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 17px; line-height: 1.3; margin: 0; text-wrap: balance; }
+  h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 20px 0 4px; }
+  p { margin: 4px 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  #freshness.warn { color: var(--busy-ink); font-weight: 600; }
+
+  .search { position: relative; display: flex; gap: 8px; }
+  .search input { flex: 1; min-width: 0; }
+  input[type=search], select, .btn { height: 40px; border: 1px solid #b9c3bd; border-radius: 8px; background: #fff; padding: 0 12px; }
+  .btn { font-weight: 600; white-space: nowrap; text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; }
+  .btn:hover { background: var(--tint); }
+  .btn.primary { background: var(--free); border-color: var(--free); color: #fff; }
+  .btn.primary:hover { background: #085e41; }
+  #suggestions { position: absolute; top: 44px; left: 0; right: 0; z-index: 5; background: #fff; border: 1px solid var(--line);
+                 border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); overflow: hidden; }
+  #suggestions button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 9px 12px; }
+  #suggestions button:hover, #suggestions button:focus-visible { background: var(--tint); }
+  .filters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .filters label { font-size: 13px; color: var(--muted); display: grid; gap: 2px; min-width: 0; }
+  .filters select { width: 100%; padding: 0 8px; color: var(--ink); font-size: 15px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; }
+  .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--free); flex: none; }
+
+  .row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%;
+         text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 0; }
+  .row:hover { background: var(--tint); }
+  .row .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .row .dist { font-variant-numeric: tabular-nums; font-size: 14px; }
+  .badge { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; justify-self: center; }
+  .free { background: var(--free); color: #fff; }
+  .busy { background: var(--busy); color: #2e1b00; }
+  .out { background: var(--out); color: #fff; }
+  .unknown { background: #fff; color: var(--out); box-shadow: inset 0 0 0 2px var(--out); }
+
+  #alerts { background: #e6f4ed; border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+  #alerts .head { display: flex; justify-content: space-between; align-items: center; }
+  #alerts .row { border-color: #c5e2d4; }
+  #alerts .row:last-child { border: 0; padding-bottom: 0; }
+  #alerts .row:hover { background: #d8ece2; }
+  .link { border: 0; background: none; padding: 4px 0; color: var(--free); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+
+  .actions { display: flex; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
+  .evse { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .evse .id { overflow-wrap: anywhere; }
+
+  #mapwrap { position: relative; min-width: 0; min-height: 0; }
+  #map { position: absolute; inset: 0; }
+  #here { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); box-shadow: 0 2px 10px rgb(0 0 0 / .18); }
+  #legend { position: absolute; left: 12px; top: 12px; background: rgb(255 255 255 / .94); border-radius: 8px; padding: 8px 12px;
+            font-size: 13px; display: grid; gap: 4px; box-shadow: 0 1px 6px rgb(0 0 0 / .14); }
+  #legend div { display: flex; gap: 8px; align-items: center; }
+  #legend .badge { width: 20px; height: 20px; font-size: 11px; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(255 255 255 / .7); font-weight: 600; text-align: center; padding: 24px; }
+
+  @media (max-width: 760px) {
+    body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 42dvh minmax(0, 1fr); }
+    #mapwrap { order: -1; }
+    #panel { border-right: 0; border-top: 1px solid var(--line); overflow-y: auto; }
+    #content { overflow: visible; flex: none; }
+    #legend { grid-template-columns: auto auto; gap: 4px 12px; font-size: 12px; left: 8px; top: 8px; }
+    input[type=search], select, .btn { height: 44px; font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+
+<aside id="panel">
+  <div id="controls">
+    <div>
+      <h1>Charging points</h1>
+      <div id="freshness" class="muted" role="status">Loading…</div>
+    </div>
+    <div class="search">
+      <input id="q" type="search" placeholder="Address, postcode or town" aria-label="Search around an address" autocomplete="off">
+      <button id="locate" class="btn">Near me</button>
+      <div id="suggestions" hidden></div>
+    </div>
+    <div class="filters">
+      <label>Plug
+        <select id="plug"><option value="">Any</option><option>Type 2</option><option>CCS</option><option>CHAdeMO</option></select>
+      </label>
+      <label>Power
+        <select id="power"><option value="0">Any</option><option value="11">11+ kW</option><option value="22">22+ kW</option><option value="50">50+ kW</option><option value="150">150+ kW</option></select>
+      </label>
+      <label>Within
+        <select id="radius"><option value="300">300 m</option><option value="500">500 m</option><option value="1000">1 km</option><option value="2000">2 km</option><option value="5000">5 km</option><option value="10000">10 km</option></select>
+      </label>
+    </div>
+    <label class="check"><input id="onlyFree" type="checkbox"> Only show free ones on the map</label>
+    <label class="check"><input id="areaAlert" type="checkbox"> <span id="areaAlertText"></span></label>
+    <div id="notice" class="muted" role="status" hidden></div>
+  </div>
+  <div id="content">
+    <section id="alerts" aria-live="polite" hidden></section>
+    <section id="detail" hidden></section>
+    <section id="results"></section>
+  </div>
+</aside>
+
+<main id="mapwrap">
+  <div id="map"></div>
+  <button id="here" class="btn" hidden>Search around here</button>
+  <div id="legend">
+    <div><span class="badge free">2</span> Free chargers</div>
+    <div><span class="badge busy">0</span> <span id="legendBusy">All in use</span></div>
+    <div class="localOnly"><span class="badge out">×</span> Out of service</div>
+    <div class="localOnly"><span class="badge unknown">?</span> Status not known</div>
+  </div>
+  <div id="loading">Getting the latest statuses from NDW…</div>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+
+// Two ways to get the data:
+// - local: server.mjs reads NDW's detailed file, with a status for every charger
+// - public site: a Cloudflare Worker passes on NDW's smaller summary file, which
+//   only says how many chargers are free, not why the others are not
+const RELAY = document.querySelector('meta[name="data-url"]').content;
+const POLL_MINUTES = Number(document.querySelector('meta[name="poll-minutes"]').content) || 1; // public site only
+const NONE_FREE = RELAY ? 'None free' : 'All in use';
+$('legendBusy').textContent = NONE_FREE;
+if (RELAY) document.querySelectorAll('.localOnly').forEach((node) => { node.hidden = true; });
+
+// Feed text comes from many operators, so it only ever goes in as text.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c != null && c !== false));
+  return node;
+}
+
+// ------------------------------------------------------------ saved settings
+
+const saved = (() => { try { return JSON.parse(localStorage.getItem('charging-map')) || {}; } catch { return {}; } })();
+const settings = {
+  origin: saved.origin || null,          // { lon, lat, label, gps }
+  plug: saved.plug || '', power: saved.power || 0, radius: saved.radius || 1000,
+  onlyFree: !!saved.onlyFree, areaAlert: !!saved.areaAlert,
+  watched: saved.watched || {},          // id -> address
+};
+const save = () => { try { localStorage.setItem('charging-map', JSON.stringify(settings)); } catch { /* private mode */ } };
+
+// --------------------------------------------------------------------- data
+
+let points = [];
+let byId = new Map();
+let feed = { dataTime: null, error: null, every: POLL_MINUTES, offline: false };
+let shownDataTime = null;
+let selectedId = null;
+let stack = null;             // ids sharing one spot, when such a spot was clicked
+let freedUp = [];             // recent alerts: { id, at }
+const lastFree = new Map();   // id -> free count at the previous update
+
+const sum = (p) => p.free + p.busy + p.out + p.unknown;
+const stateOf = (p) => (p.free ? 'free' : p.busy ? 'busy' : p.unknown ? 'unknown' : 'out');
+const symbolOf = (p) => ({ free: String(p.free), busy: '0', unknown: '?', out: '×' })[stateOf(p)];
+const fits = ([plug, kw]) => (!settings.plug || plug === settings.plug) && kw >= settings.power * 0.95;
+
+// Counts follow the plug and power filters. A location without a fitting plug
+// keeps its full counts, so a watched one still works when filters change.
+function recount(p) {
+  let groups = p.groups.filter(([plugs]) => (!settings.plug && !settings.power) || plugs.some(fits));
+  p.match = groups.length > 0;
+  if (!p.match) groups = p.groups;
+  p.free = p.busy = p.out = p.unknown = 0;
+  for (const [, n] of groups) { p.free += n[0]; p.busy += n[1]; p.out += n[2]; p.unknown += n[3]; }
+}
+
+function rememberFree() { for (const p of points) lastFree.set(p.id, p.free); }
+
+async function readServer() {
+  const res = await fetch('/api/points');
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+
+// Unpacking ~40 MB of JSON would freeze the page, so it happens in a background thread.
+function relayThread() {
+  const plugOf = (type = '') => (type.startsWith('IEC_62196_T2_COMBO') ? 'CCS' : type === 'IEC_62196_T2' ? 'Type 2' : type === 'CHADEMO' ? 'CHAdeMO' : 'Other');
+  let previous = null;
+  onmessage = async ({ data: url }) => {
+    try {
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (!res.ok) throw new Error((await res.text()).trim() || `error ${res.status}`);
+      const dataTime = new Date(res.headers.get('Last-Modified') || Date.now()).toISOString();
+      if (dataTime === previous) { await res.body.cancel(); return postMessage({ dataTime }); }
+      const { features } = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).json();
+      const points = [];
+      for (const { id, geometry, properties: p } of features) {
+        const [lon, lat] = geometry?.coordinates || [];
+        if (!(lat > 50.7 && lat < 53.7 && lon > 3.2 && lon < 7.3) || !p.availabilities?.length) continue;
+        const groups = p.availabilities.map((a) => [[[plugOf(a.connector_type), Math.round((a.power_max || 0) / 100) / 10]],
+          [a.available, a.total - a.available, 0, 0], a.connector_format === 'CABLE']);
+        points.push([id, lon, lat, p.address, null, p.operator_name || p.suboperator_name || p.owner_name || p.cpo_id, groups, p.last_updated]);
+      }
+      if (!points.length) throw new Error('NDW sent an empty file');
+      previous = dataTime;
+      postMessage({ dataTime, points });
+    } catch (err) { postMessage({ error: err.message }); }
+  };
+}
+let thread = null;
+function readRelay() {
+  thread ??= new Worker(URL.createObjectURL(new Blob([`(${relayThread})()`], { type: 'text/javascript' })));
+  return new Promise((resolve, reject) => {
+    thread.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
+    thread.onerror = () => reject(new Error('this browser cannot read the data'));
+    thread.postMessage(RELAY);
+  });
+}
+
+async function loadPoints() {
+  const data = await (RELAY ? readRelay() : readServer());
+  if (data.dataTime === shownDataTime) return;
+  const first = !shownDataTime;
+  shownDataTime = data.dataTime;
+
+  points = data.points.map(([id, lon, lat, address, city, operator, groups, updated]) => ({ id, lon, lat, address, city, operator, groups, updated }));
+  byId = new Map(points.map((p) => [p.id, p]));
+  points.forEach(recount);
+  if (!first) checkAlerts();
+  rememberFree();
+  $('loading').hidden = true;
+  drawPoints();
+  render();
+}
+
+let loading = false, loadAgain = false;
+async function update() {
+  if (loading) { loadAgain = true; return; }
+  loading = true;
+  try {
+    await loadPoints();
+    if (RELAY) feed.error = null;
+  } catch (err) {
+    if (RELAY) feed.error = err.message;
+    if (!points.length) $('loading').textContent = `Could not load the charging points (${err.message}). This page keeps trying.`;
+  }
+  loading = false;
+  if (loadAgain) { loadAgain = false; update(); }
+}
+
+function followServer() {
+  const events = new EventSource('/api/events');
+  events.onmessage = (e) => {
+    feed = { ...JSON.parse(e.data), offline: false };
+    if (feed.dataTime !== shownDataTime || !points.length) update();
+    renderFreshness();
+  };
+  events.onerror = () => { feed.offline = true; renderFreshness(); };
+}
+
+// NDW writes on the minute and the Worker fetches the new file from 8 seconds
+// later. Ask 15 to 25 seconds past the minute, so visitors are spread out.
+const MINUTE = 60_000;
+const alertsOn = () => settings.areaAlert || Object.keys(settings.watched).length > 0;
+let pollTimer;
+async function followRelay() {
+  clearTimeout(pollTimer);
+  // Nobody is looking and no alert is set: save data until the page is visible again.
+  if (document.hidden && !alertsOn() && points.length) return;
+  await update();
+  renderFreshness();
+  schedulePoll();
+}
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  const minutes = feed.error ? 1 : POLL_MINUTES;
+  const next = (Math.floor(Date.now() / MINUTE) + minutes) * MINUTE + 15_000 + Math.random() * 10_000;
+  // Nothing to show yet: try again soon. The Worker makes sure NDW does not notice.
+  pollTimer = setTimeout(followRelay, points.length ? next - Date.now() : 8_000);
+}
+if (RELAY) {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && shownDataTime && Date.now() - Date.parse(shownDataTime) > (POLL_MINUTES + 0.5) * MINUTE) followRelay();
+  });
+}
+setInterval(renderFreshness, 15_000);
+
+function renderFreshness() {
+  const box = $('freshness');
+  if (!shownDataTime && !feed.offline) return;
+  const minutes = shownDataTime ? Math.floor((Date.now() - Date.parse(shownDataTime)) / 60_000) : 0;
+  const time = shownDataTime && new Date(shownDataTime).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  const old = minutes >= feed.every + 3;
+  box.classList.toggle('warn', feed.offline || old);
+  box.textContent = feed.offline ? `Not updating: the local server is not running.${time ? ` Statuses are from ${time}.` : ''}`
+    : old ? `Statuses are ${minutes} minutes old${feed.error ? `: ${feed.error}` : ''}.`
+    : `Statuses from ${time}, updated every ${feed.every === 1 ? 'minute' : `${feed.every} minutes`}`;
+}
+
+// ------------------------------------------------------------------ geometry
+
+const RAD = Math.PI / 180;
+function metres(a, b) {
+  const x = (b.lon - a.lon) * RAD * Math.cos((a.lat + b.lat) / 2 * RAD);
+  const y = (b.lat - a.lat) * RAD;
+  return Math.hypot(x, y) * 6_371_000;
+}
+const distanceText = (m) => (m < 995 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(m < 9950 ? 1 : 0)} km`);
+const radiusText = () => (settings.radius < 1000 ? `${settings.radius} m` : `${settings.radius / 1000} km`);
+
+function nearby() {
+  if (!settings.origin) return [];
+  return points.filter((p) => p.match)
+    .map((p) => ({ p, d: metres(settings.origin, p) }))
+    .filter((x) => x.d <= settings.radius)
+    .sort((a, b) => a.d - b.d);
+}
+
+// -------------------------------------------------------------------- alerts
+
+let audio = null;
+function beep() {
+  if (!audio) return;
+  [[660, 0], [880, 0.18]].forEach(([hz, at]) => {
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.frequency.value = hz;
+    gain.gain.setValueAtTime(0.2, audio.currentTime + at);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + at + 0.35);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(audio.currentTime + at);
+    osc.stop(audio.currentTime + at + 0.4);
+  });
+}
+
+// Browsers only allow sound and notification prompts after a click.
+async function enableAlerts() {
+  audio ??= new AudioContext();
+  audio.resume();
+  if (!('Notification' in window)) return note('This browser has no notifications here, so alerts only show on this page, with a sound.');
+  if (Notification.permission === 'default') await Notification.requestPermission();
+  note(Notification.permission === 'granted' ? '' : 'Notifications are blocked for this page, so alerts only show here, with a sound.');
+}
+document.addEventListener('pointerdown', () => { if (settings.areaAlert || Object.keys(settings.watched).length) audio ??= new AudioContext(); }, { once: true });
+
+function note(text) { $('notice').textContent = text; $('notice').hidden = !text; }
+
+function checkAlerts() {
+  const candidates = new Map();
+  for (const id of Object.keys(settings.watched)) if (byId.has(id)) candidates.set(id, byId.get(id));
+  if (settings.areaAlert) for (const { p } of nearby()) candidates.set(p.id, p);
+  const freed = [...candidates.values()].filter((p) => p.free > 0 && lastFree.get(p.id) === 0);
+  if (!freed.length) return;
+
+  if (settings.origin) freed.sort((a, b) => metres(settings.origin, a) - metres(settings.origin, b));
+  const ids = new Set(freed.map((p) => p.id));
+  freedUp = [...freed.map((p) => ({ id: p.id, at: new Date() })), ...freedUp.filter((f) => !ids.has(f.id))].slice(0, 8);
+
+  const line = (p) => `${placeName(p)}${settings.origin ? ` (${distanceText(metres(settings.origin, p))})` : ''}`;
+  const title = freed.length === 1 ? `Free now: ${freed[0].address}` : `${freed.length} charging points just freed up`;
+  document.title = `● ${title}`;
+  beep();
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(title, { body: freed.slice(0, 3).map(line).join('\n') });
+      n.onclick = () => { window.focus(); select(freed[0].id); n.close(); };
+    } catch { // Chrome on Android
+      note('This browser cannot show notifications for this page, so alerts only show here, with a sound.');
+    }
+  }
+}
+const clearTitle = () => { document.title = 'Charging points'; };
+window.addEventListener('focus', clearTitle);
+document.addEventListener('pointerdown', clearTitle);
+
+function toggleWatch(p) {
+  if (settings.watched[p.id]) delete settings.watched[p.id];
+  else { settings.watched[p.id] = p.address; enableAlerts(); }
+  save(); drawPoints(); render();
+}
+
+// -------------------------------------------------------------------- panel
+
+function plugSummary(p) {
+  const best = new Map();
+  for (const [plugs] of p.groups) for (const [plug, kw] of plugs) best.set(plug, Math.max(best.get(plug) || 0, kw));
+  return [...best].sort((a, b) => b[1] - a[1]).map(([plug, kw]) => `${plug}${kw ? ` ${Math.round(kw)} kW` : ''}`).join(', ');
+}
+const placeName = (p) => (p.city ? `${p.address}, ${p.city}` : p.address);
+function countText(p) {
+  const s = stateOf(p);
+  return s === 'free' ? `${p.free} of ${sum(p)} free` : s === 'busy' ? NONE_FREE : s === 'out' ? 'Out of service' : 'Status not known';
+}
+function row(p, aside) {
+  const d = settings.origin && metres(settings.origin, p);
+  return el('button', { className: 'row', onclick: () => select(p.id) },
+    el('span', { className: `badge ${stateOf(p)}`, textContent: symbolOf(p), ariaHidden: 'true' }),
+    el('span', { style: 'min-width:0' },
+      el('div', { className: 'where', textContent: placeName(p) }),
+      el('div', { className: 'muted', textContent: `${countText(p)} · ${plugSummary(p)}` })),
+    el('span', { className: 'dist', textContent: aside ?? (d != null ? distanceText(d) : '') }));
+}
+const expanded = new Set();
+function group(title, list) {
+  if (!list.length) return [];
+  const limit = expanded.has(title) ? 200 : 8;
+  const out = [el('h3', { textContent: `${title} (${list.length})` }), ...list.slice(0, limit).map((x) => row(x.p))];
+  if (list.length > limit) {
+    out.push(limit === 8
+      ? el('button', { className: 'link', textContent: `Show ${list.length > 200 ? 'the nearest 200' : `all ${list.length}`}`, onclick: () => { expanded.add(title); render(); } })
+      : el('p', { className: 'muted', textContent: `Showing the nearest ${limit}.` }));
+  }
+  return out;
+}
+
+function render() {
+  renderFreshness();
+  $('areaAlertText').textContent = settings.origin ? `Alert me when a full one within ${radiusText()} frees up` : 'Alert me when a full one nearby frees up (pick a place first)';
+  $('areaAlert').disabled = !settings.origin;
+  $('areaAlert').checked = settings.areaAlert && !!settings.origin;
+
+  const alerts = freedUp.filter((f) => byId.has(f.id));
+  $('alerts').hidden = !alerts.length;
+  $('alerts').replaceChildren(
+    el('div', { className: 'head' }, el('strong', { textContent: 'Just freed up' }),
+      el('button', { className: 'link', textContent: 'Clear', onclick: () => { freedUp = []; render(); } })),
+    ...alerts.map((f) => row(byId.get(f.id), f.at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))));
+
+  $('detail').hidden = !selectedId;
+  $('results').hidden = !!selectedId;
+  if (selectedId) renderDetail(); else renderResults();
+}
+
+function renderResults() {
+  if (!points.length) return;
+  const out = [];
+  const watched = Object.entries(settings.watched);
+
+  if (stack) {
+    const here = stack.map((id) => byId.get(id)).filter(Boolean);
+    $('results').replaceChildren(
+      el('button', { className: 'link', textContent: 'Back to results', onclick: () => { stack = null; render(); } }),
+      el('h2', { textContent: `${here.length} locations at this spot` }), ...here.map((p) => row(p)));
+    return;
+  }
+
+  if (!settings.origin) {
+    let free = 0, total = 0;
+    for (const p of points) if (p.match) { free += p.free; total += sum(p); }
+    out.push(el('h2', { textContent: 'Where do you want to charge?' }),
+      el('p', { textContent: 'Search for an address or use your location to see what is free nearby.' }),
+      el('p', { className: 'muted', textContent: `${free.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} chargers in the Netherlands are free right now${settings.plug || settings.power ? ' with these filters' : ''}.` }));
+  } else {
+    const all = nearby();
+    const pick = (...states) => all.filter((x) => states.includes(stateOf(x.p)));
+    const free = pick('free'), busy = pick('busy'), rest = pick('out', 'unknown');
+    out.push(el('h2', { textContent: free.length ? `${free.length} ${free.length === 1 ? 'place has' : 'places have'} a free charger` : 'Nothing free' }),
+      el('p', { className: 'muted', textContent: `Within ${radiusText()} of ${settings.origin.label}, as the crow flies` }));
+    if (!free.length) {
+      let best = null;
+      for (const p of points) if (p.match && p.free) { const d = metres(settings.origin, p); if (!best || d < best.d) best = { p, d }; }
+      if (best) out.push(el('h3', { textContent: 'Nearest free one' }), row(best.p));
+    }
+    out.push(...group('Free now', free), ...group(NONE_FREE, busy), ...group('Out of service or status not known', rest));
+  }
+
+  if (watched.length) {
+    const rows = watched.map(([id, address]) => (byId.has(id) ? row(byId.get(id))
+      : el('p', { className: 'muted', textContent: `${address}: not in the current data` })));
+    out.unshift(el('h3', { style: 'margin-top:0', textContent: 'Watching' }), ...rows, el('div', { style: 'height:20px' }));
+  }
+  $('results').replaceChildren(...out);
+}
+
+const STATUS = {
+  AVAILABLE: ['free', 'Free'], CHARGING: ['busy', 'In use'], BLOCKED: ['busy', 'Blocked'], RESERVED: ['busy', 'Reserved'],
+  OUTOFORDER: ['out', 'Out of order'], INOPERATIVE: ['out', 'Out of service'], UNKNOWN: ['unknown', 'Status not known'],
+};
+function ago(iso) {
+  const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
+  if (Number.isNaN(m)) return '';
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+}
+function hoursText(hours) {
+  if (hours === '24/7') return 'Open 24/7';
+  if (!Array.isArray(hours) || !hours.length) return null;
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const runs = [];
+  for (const h of [...hours].sort((a, b) => a.weekday - b.weekday)) {
+    const t = `${h.period_begin}–${h.period_end}`, last = runs.at(-1);
+    if (last && last.t === t && last.to === h.weekday - 1) last.to = h.weekday; else runs.push({ from: h.weekday, to: h.weekday, t });
+  }
+  return 'Open ' + runs.map((r) => `${days[r.from - 1]}${r.to > r.from ? `–${days[r.to - 1]}` : ''} ${r.t}`).join(', ');
+}
+const PARKING = { ON_STREET: 'On the street', PARKING_LOT: 'Car park', PARKING_GARAGE: 'Parking garage', UNDERGROUND_GARAGE: 'Underground garage', ON_DRIVEWAY: 'On a driveway', ALONG_MOTORWAY: 'Along the motorway' };
+
+// The public site knows counts per kind of plug, not the state of each charger.
+function summaryRows(p) {
+  return [...p.groups.map(([[[plug, kw]], [free, notFree], cable]) => el('div', { className: 'evse' },
+    el('span', { className: `dot ${free ? 'free' : 'busy'}` }),
+    el('div', {}, el('strong', { textContent: free ? `${free} of ${free + notFree} free` : 'None free' }),
+      el('div', { className: 'muted', textContent: `${plug}${kw ? ` ${kw} kW` : ''}${cable ? ', fixed cable' : ', bring your cable'}` })))),
+  el('p', { className: 'muted', textContent: `Last updated by the operator ${ago(p.updated)}. Chargers that are not free can be in use or out of order.` })];
+}
+
+async function renderDetail() {
+  const id = selectedId, p = byId.get(id);
+  if (!p) {
+    $('detail').replaceChildren(el('button', { className: 'link', textContent: 'Back to results', onclick: () => select(null) }),
+      el('p', { textContent: 'This location is no longer in the data.' }));
+    return;
+  }
+  let d = null;
+  if (!RELAY) try { const res = await fetch(`/api/location?id=${encodeURIComponent(id)}`); if (res.ok) d = await res.json(); } catch { /* shown below */ }
+  if (selectedId !== id) return;
+
+  const watching = !!settings.watched[id];
+  const facts = d ? [hoursText(d.hours), PARKING[d.parkingType], d.cardPayment && 'Takes bank or credit cards',
+    d.customersOnly && 'Customers only', d.unpublished && 'The operator marks this as unlisted, so it may not be open to everyone'].filter(Boolean) : [];
+  $('detail').replaceChildren(
+    el('button', { className: 'link', textContent: 'Back to results', onclick: () => select(null) }),
+    el('h2', { textContent: p.address }),
+    el('p', { className: 'muted', textContent: [p.city && `${d?.postalCode ? `${d.postalCode} ` : ''}${p.city}`, p.operator, settings.origin && distanceText(metres(settings.origin, p))].filter(Boolean).join(' · ') }),
+    el('div', { className: 'actions' },
+      el('a', { className: 'btn primary', target: '_blank', rel: 'noopener', textContent: 'Directions', href: `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${p.lat},${p.lon}` }),
+      el('button', { className: 'btn', textContent: watching ? 'Stop watching' : p.free ? 'Watch this location' : 'Alert me when free', onclick: () => toggleWatch(p) })),
+    ...facts.map((f) => el('p', { textContent: f })),
+    el('h3', { textContent: d ? `Chargers (${d.evses.length})` : 'Chargers' }),
+    ...(RELAY ? summaryRows(p) : d ? d.evses.map((e) => {
+      const [cls, label] = STATUS[e.status] || STATUS.UNKNOWN;
+      return el('div', { className: 'evse' }, el('span', { className: `dot ${cls}` }),
+        el('div', {}, el('strong', { textContent: label }),
+          el('div', { className: 'muted', textContent: `${e.plugs.map(([plug, kw]) => `${plug}${kw ? ` ${kw} kW` : ''}`).join(' or ')}${e.cable ? ', fixed cable' : ', bring your cable'}` }),
+          el('div', { className: 'muted id', textContent: e.ref || e.id || '' })),
+        el('span', { className: 'muted', title: 'When the operator last updated this charger', textContent: `updated ${ago(e.updated)}` }));
+    }) : [el('p', { className: 'muted', textContent: 'Could not load the individual chargers. The next update tries again.' })]));
+}
+
+function select(id, { move = true } = {}) {
+  selectedId = id;
+  if (id) $('content').scrollTop = 0;
+  const p = byId.get(id);
+  if (p && move) map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 16) });
+  drawSelection();
+  render();
+}
+
+// ----------------------------------------------------------------------- map
+
+const NL = [[3.2, 50.7], [7.3, 53.7]];
+const map = new maplibregl.Map({
+  container: 'map', style: 'https://tiles.openfreemap.org/styles/positron',
+  bounds: NL, fitBoundsOptions: { padding: 20 }, dragRotate: false, pitchWithRotate: false, attributionControl: false,
+});
+map.touchZoomRotate.disableRotation();
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Charging data: NDW' }), 'bottom-right');
+
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const feature = (type, coordinates, properties = {}) => ({ type: 'Feature', geometry: { type, coordinates }, properties });
+const has = (key) => ['>', ['get', key], 0];
+const byState = (free, busy, unknown, out) => ['case', has('free'), free, has('busy'), busy, has('unknown'), unknown, out];
+const FREE = '#0a7350', BUSY = '#f2a33a', OUT = '#6b7280';
+const shortNumber = (n) => ['case', ['>=', n, 1000], ['concat', ['to-string', ['/', ['round', ['/', n, 100]], 10]], 'k'], ['to-string', n]];
+const paint = {
+  'circle-color': byState(FREE, BUSY, '#fff', OUT),
+};
+const label = {
+  'text-field': byState(shortNumber(['get', 'free']), '0', '?', '×'),
+  'text-font': ['Noto Sans Bold'], 'text-allow-overlap': true, 'text-ignore-placement': true,
+};
+const labelPaint = { 'text-color': byState('#fff', '#2e1b00', OUT, '#fff') };
+
+let mapReady = false;
+map.on('load', () => {
+  map.addSource('area', { type: 'geojson', data: EMPTY });
+  map.addSource('points', {
+    type: 'geojson', data: EMPTY, cluster: true, clusterMaxZoom: 13, clusterRadius: 40,
+    clusterProperties: Object.fromEntries(['free', 'busy', 'out', 'unknown'].map((k) => [k, ['+', ['get', k]]])),
+  });
+  map.addSource('selected', { type: 'geojson', data: EMPTY });
+
+  map.addLayer({ id: 'area', type: 'line', source: 'area', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'line-color': '#17211d', 'line-width': 1.5, 'line-dasharray': [3, 3] } });
+  map.addLayer({ id: 'clusters', type: 'circle', source: 'points', filter: ['has', 'point_count'],
+    paint: { ...paint, 'circle-radius': ['step', ['get', 'point_count'], 12, 10, 14, 100, 17, 1000, 20], 'circle-stroke-width': 2, 'circle-stroke-color': byState('#fff', '#fff', OUT, '#fff') } });
+  map.addLayer({ id: 'cluster-labels', type: 'symbol', source: 'points', filter: ['has', 'point_count'], layout: { ...label, 'text-size': 11 }, paint: labelPaint });
+  map.addLayer({ id: 'selected', type: 'circle', source: 'selected', paint: { 'circle-radius': 19, 'circle-color': '#17211d', 'circle-opacity': 0.25, 'circle-stroke-width': 2, 'circle-stroke-color': '#17211d' } });
+  map.addLayer({ id: 'points', type: 'circle', source: 'points', filter: ['!', ['has', 'point_count']],
+    paint: { ...paint, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 7, 14, 10, 17, 13],
+      'circle-stroke-width': ['case', ['get', 'watched'], 3, 2],
+      'circle-stroke-color': ['case', ['get', 'watched'], '#17211d', byState('#fff', '#fff', OUT, '#fff')] } });
+  map.addLayer({ id: 'point-labels', type: 'symbol', source: 'points', filter: ['!', ['has', 'point_count']], layout: { ...label, 'text-size': ['interpolate', ['linear'], ['zoom'], 8, 9, 17, 13] }, paint: labelPaint });
+  map.addLayer({ id: 'origin', type: 'circle', source: 'area', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 7, 'circle-color': '#1d5fd1', 'circle-stroke-width': 3, 'circle-stroke-color': '#fff' } });
+
+  mapReady = true;
+  drawPoints(); drawOrigin(); drawSelection();
+  const chosen = byId.get(selectedId);
+  if (chosen) map.jumpTo({ center: [chosen.lon, chosen.lat], zoom: 16 });
+  else if (settings.origin) showArea(false);
+});
+
+function drawPoints() {
+  if (!mapReady || !points.length) return;
+  // Locations with the same coordinates share one marker, or they would hide each other.
+  const spots = new Map();
+  for (const p of points) {
+    if (!p.match || (settings.onlyFree && !p.free)) continue;
+    const key = `${p.lon},${p.lat}`, watched = !!settings.watched[p.id], spot = spots.get(key)?.properties;
+    if (!spot) spots.set(key, feature('Point', [p.lon, p.lat], { id: p.id, free: p.free, busy: p.busy, out: p.out, unknown: p.unknown, watched }));
+    else { for (const k of ['free', 'busy', 'out', 'unknown']) spot[k] += p[k]; spot.watched ||= watched; }
+  }
+  map.getSource('points').setData({ type: 'FeatureCollection', features: [...spots.values()] });
+}
+function drawSelection() {
+  if (!mapReady) return;
+  const p = byId.get(selectedId);
+  map.getSource('selected').setData(p ? feature('Point', [p.lon, p.lat]) : EMPTY);
+}
+function circleBox() {
+  const { lon, lat } = settings.origin, dy = settings.radius / 6_371_000 / RAD, dx = dy / Math.cos(lat * RAD);
+  return { lon, lat, dx, dy };
+}
+function drawOrigin() {
+  if (!mapReady || !settings.origin) return;
+  const { lon, lat, dx, dy } = circleBox();
+  const ring = Array.from({ length: 73 }, (_, i) => [lon + dx * Math.cos(i * 5 * RAD), lat + dy * Math.sin(i * 5 * RAD)]);
+  map.getSource('area').setData({ type: 'FeatureCollection', features: [feature('Polygon', [ring]), feature('Point', [lon, lat])] });
+}
+function showArea(animate = true) {
+  const { lon, lat, dx, dy } = circleBox();
+  map.fitBounds([[lon - dx, lat - dy], [lon + dx, lat + dy]], { padding: 30, animate });
+}
+
+map.on('click', async (e) => {
+  if (!mapReady) return;
+  const hit = map.queryRenderedFeatures(e.point, { layers: ['points', 'clusters'] });
+  if (!hit.length) return;
+  const top = hit[0];
+  if (top.properties.point_count) {
+    const zoom = await map.getSource('points').getClusterExpansionZoom(top.properties.cluster_id);
+    map.easeTo({ center: top.geometry.coordinates, zoom });
+    return;
+  }
+  const p = byId.get(top.properties.id);
+  if (!p) return;
+  const same = points.filter((x) => x.match && x.lon === p.lon && x.lat === p.lat && (!settings.onlyFree || x.free));
+  stack = same.length > 1 ? same.map((x) => x.id) : null;
+  select(stack ? null : p.id, { move: false });
+});
+map.on('mousemove', (e) => {
+  if (mapReady) map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ['points', 'clusters'] }).length ? 'pointer' : '';
+});
+map.on('moveend', () => {
+  const c = map.getCenter();
+  const away = !settings.origin || metres(settings.origin, { lon: c.lng, lat: c.lat }) > settings.radius;
+  $('here').hidden = !(map.getZoom() >= 11 && away);
+});
+
+// ------------------------------------------------------------------ controls
+
+function setOrigin(origin) {
+  settings.origin = origin;
+  stack = null; selectedId = null; expanded.clear();
+  save(); drawOrigin(); drawSelection(); render();
+  if (mapReady) showArea();
+}
+
+$('here').onclick = () => { const c = map.getCenter(); $('q').value = ''; setOrigin({ lon: c.lng, lat: c.lat, label: 'the point on the map' }); };
+
+function locate() {
+  if (!navigator.geolocation || !window.isSecureContext) return note('Your location is not available on this address. Search for an address instead.');
+  note('Finding your location…');
+  navigator.geolocation.getCurrentPosition(
+    ({ coords }) => { note(''); $('q').value = ''; setOrigin({ lon: coords.longitude, lat: coords.latitude, label: 'your location', gps: true }); },
+    (err) => note(err.code === 1 ? 'The browser may not use your location. Allow it, or search for an address instead.' : 'Your location could not be found. Search for an address instead.'),
+    { enableHighAccuracy: true, timeout: 15_000, maximumAge: 30_000 });
+}
+$('locate').onclick = locate;
+if (settings.origin?.gps) navigator.permissions?.query({ name: 'geolocation' }).then((p) => { if (p.state === 'granted') locate(); }).catch(() => {});
+
+// Address search uses PDOK, the Dutch government's geocoder.
+let searchTimer, searchRun = 0;
+function closeSuggestions() { $('suggestions').hidden = true; searchRun++; clearTimeout(searchTimer); }
+async function search() {
+  const q = $('q').value.trim(), run = ++searchRun;
+  if (q.length < 2) return closeSuggestions();
+  let items;
+  try {
+    const res = await fetch(`https://api.pdok.nl/bzk/locatieserver/search/v3_1/suggest?rows=6&fl=weergavenaam,centroide_ll&q=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error();
+    items = (await res.json()).response.docs;
+  } catch { if (run === searchRun) note('Address search is not reachable right now. You can also move the map and choose "Search around here".'); return; }
+  if (run !== searchRun) return;
+  const buttons = items.flatMap((i) => {
+    const m = /POINT\(([\d.]+) ([\d.]+)\)/.exec(i.centroide_ll || '');
+    return m ? [el('button', { textContent: i.weergavenaam, onclick: () => {
+      $('q').value = i.weergavenaam; closeSuggestions(); note(''); setOrigin({ lon: +m[1], lat: +m[2], label: i.weergavenaam });
+    } })] : [];
+  });
+  $('suggestions').replaceChildren(...(buttons.length ? buttons : [el('p', { className: 'muted', style: 'padding:6px 12px', textContent: 'No address found' })]));
+  $('suggestions').hidden = false;
+  return buttons[0];
+}
+$('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 250); };
+$('q').onkeydown = async (e) => {
+  if (e.key === 'Escape') closeSuggestions();
+  if (e.key === 'Enter') { clearTimeout(searchTimer); (await search())?.click(); }
+  if (e.key === 'ArrowDown') $('suggestions').querySelector('button')?.focus();
+};
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.search')) closeSuggestions(); });
+
+$('plug').value = settings.plug; $('power').value = settings.power; $('radius').value = settings.radius; $('onlyFree').checked = settings.onlyFree;
+function filtersChanged() {
+  settings.plug = $('plug').value; settings.power = +$('power').value;
+  points.forEach(recount); rememberFree();
+  save(); drawPoints(); render();
+}
+$('plug').onchange = filtersChanged;
+$('power').onchange = filtersChanged;
+$('radius').onchange = () => { settings.radius = +$('radius').value; save(); drawOrigin(); render(); if (settings.origin && mapReady) showArea(); };
+$('onlyFree').onchange = () => { settings.onlyFree = $('onlyFree').checked; save(); drawPoints(); };
+$('areaAlert').onchange = () => { settings.areaAlert = $('areaAlert').checked; save(); if (settings.areaAlert) enableAlerts(); else note(''); };
+
+render();
+if (RELAY) followRelay(); else followServer();
+</script>
+</body>
+</html>

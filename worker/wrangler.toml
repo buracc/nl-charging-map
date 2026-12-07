@@ -1,0 +1,9 @@
+name = "nl-charging-map"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+# The only website that may use this Worker. Change it if you fork the project.
+ALLOWED_ORIGIN = "https://buracc.github.io"
