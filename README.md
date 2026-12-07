@@ -49,7 +49,7 @@ This happens in one place (a Durable Object), so NDW gets at most one request a 
 
 The Worker only answers the website in `ALLOWED_ORIGIN`. Its address is not in the source code, and the local version does not use it. If you fork this project, please use your own Worker:
 
-1. In `worker/wrangler.toml`, set `ALLOWED_ORIGIN` to `https://<your GitHub name>.github.io`.
+1. In `worker/wrangler.toml`, set `ALLOWED_ORIGIN` to `https://<your GitHub name>.github.io`. In `shared/feed.mjs`, set `PROJECT` to the address of your repository, so NDW can see who is asking.
 2. Put the Worker online. The free Cloudflare plan is enough. The last command prints its address.
 
    ```bash

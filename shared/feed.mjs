@@ -13,6 +13,7 @@
 import { describe, eachLocation } from './ocpi.mjs';
 
 const SOURCE = 'https://opendata.ndw.nu/charging_point_locations_ocpi.json.gz';
+const PROJECT = 'https://github.com/buracc/nl-charging-map'; // tells NDW who is asking. Change it if you fork the project
 const MINUTE = 60_000;
 const WRITE_MARGIN = 8_000;        // NDW writes on the minute; ask shortly after
 const DAY = 24 * 60 * MINUTE;
@@ -35,11 +36,15 @@ function hash(text) { // FNV-1a
 
 export class Feed {
   #store;       // { get(key), put({ key: value }), delete([key]) }, all async
+  #userAgent;
   #meta = null; // what we know about the files in the store
   #index = null; // { version, position: Map(id -> n), hashes, starts }
   #refreshing = null;
 
-  constructor(store) { this.#store = store; }
+  constructor(store, { local = false } = {}) {
+    this.#store = store;
+    this.#userAgent = `nl-charging-map (${local ? 'local; ' : ''}+${PROJECT})`;
+  }
 
   // Returns { body, maxAge } or null. maxAge is how many seconds the file stays right.
   async file(path) {
@@ -85,7 +90,7 @@ export class Feed {
     try {
       const res = await fetch(SOURCE, {
         cache: 'no-store', // Cloudflare would otherwise keep .gz files for hours by itself
-        headers: this.#meta.etag ? { 'If-None-Match': this.#meta.etag } : {},
+        headers: { 'User-Agent': this.#userAgent, ...(this.#meta.etag && { 'If-None-Match': this.#meta.etag }) },
         signal: AbortSignal.timeout(50_000),
       });
       if (res.status === 304) return;

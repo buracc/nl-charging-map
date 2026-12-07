@@ -18,7 +18,7 @@ const feed = new Feed({
   get: async (key) => files.get(key),
   put: async (entries) => { for (const [key, value] of Object.entries(entries)) files.set(key, value); },
   delete: async (keys) => { for (const key of keys) files.delete(key); },
-});
+}, { local: true });
 
 http.createServer(async (req, res) => {
   const reply = (status, type, body) => {
