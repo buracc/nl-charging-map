@@ -1,11 +1,12 @@
 // Cloudflare Worker for the public site on GitHub Pages.
 //
-// One Durable Object downloads NDW's file, at most once a minute for the whole
+// One Durable Object downloads NDW's file, at most once per POLL_MINUTES for the whole
 // site, and turns it into small files (shared/feed.mjs). The Worker hands those
 // to one website. The local version of the project does not use this.
 
 import { DurableObject } from 'cloudflare:workers';
 import { Feed, FILE_NAME } from '../shared/feed.mjs';
+import { pollMinutes } from '../shared/page.mjs';
 
 export class FeedObject extends DurableObject {
   constructor(ctx, env) {
@@ -14,7 +15,7 @@ export class FeedObject extends DurableObject {
       get: (key) => ctx.storage.get(key),
       put: (entries) => ctx.storage.put(entries),
       delete: (keys) => ctx.storage.delete(keys),
-    });
+    }, { minutes: Number(pollMinutes(env.POLL_MINUTES ?? '')) });
   }
 
   async fetch(request) {

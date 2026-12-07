@@ -7,8 +7,9 @@
 //   details/<version>/<n>   opening hours and so on, for 600 places at a time
 //   times/<version>/<n>     when each of those chargers was last updated
 //
-// All files are gzipped JSON. NDW is asked at most once a minute, and only when
-// someone asks for `live`.
+// All files are gzipped JSON. NDW is asked at most once per interval (POLL_MINUTES),
+// counted on the clock, and only when someone asks for `live`. Opening or reloading
+// the page more often than that never leads to another request.
 
 import { describe, eachLocation } from './ocpi.mjs';
 
@@ -36,19 +37,24 @@ function hash(text) { // FNV-1a
 
 export class Feed {
   #store;       // { get(key), put({ key: value }), delete([key]) }, all async
+  #interval;    // in milliseconds
   #userAgent;
   #meta = null; // what we know about the files in the store
   #index = null; // { version, position: Map(id -> n), hashes, starts }
   #refreshing = null;
 
-  constructor(store, { local = false } = {}) {
+  constructor(store, { minutes, local = false }) {
     this.#store = store;
+    this.#interval = minutes * MINUTE;
     this.#userAgent = `nl-charging-map (${local ? 'local; ' : ''}+${PROJECT})`;
   }
 
   // Returns { body, maxAge } or null. maxAge is how many seconds the file stays right.
   async file(path) {
-    this.#meta ??= (await this.#store.get('meta')) || { lastCheck: 0, waitUntil: 0 };
+    if (!this.#meta) {
+      const saved = await this.#store.get('meta');
+      this.#meta ??= saved || { lastCheck: 0, waitUntil: 0 }; // another request may have been first, and changed it since
+    }
     if (path === 'live') {
       if (Date.now() >= this.#nextCheck()) this.#refreshing ??= this.#refresh().finally(() => { this.#refreshing = null; });
       await this.#refreshing;
@@ -62,7 +68,7 @@ export class Feed {
   }
 
   #nextCheck() {
-    return Math.max(this.#meta.waitUntil, (Math.floor(this.#meta.lastCheck / MINUTE) + 1) * MINUTE + WRITE_MARGIN);
+    return Math.max(this.#meta.waitUntil, (Math.floor(this.#meta.lastCheck / this.#interval) + 1) * this.#interval + WRITE_MARGIN);
   }
   #untilNextCheck() { return Math.max(1, Math.ceil((this.#nextCheck() - Date.now()) / 1000)); }
 
@@ -84,7 +90,7 @@ export class Feed {
   }
 
   async #refresh() {
-    // Saved before asking, so a restart cannot lead to a second request this minute.
+    // Saved before asking, so a restart cannot lead to a second request in this interval.
     this.#meta = { ...this.#meta, lastCheck: Date.now() };
     await this.#store.put({ meta: this.#meta });
     try {

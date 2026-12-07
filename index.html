@@ -139,7 +139,7 @@
     <div><span class="badge out">×</span> Out of service</div>
     <div><span class="badge unknown">?</span> Status not known</div>
   </div>
-  <div id="loading">Getting the latest statuses from NDW…</div>
+  <div id="loading">Loading charging points…</div>
 </main>
 
 <script type="module">
@@ -304,7 +304,9 @@ async function update() {
   }
 }
 
-// NDW writes on the minute and is asked for the new file from 8 seconds later. Ask 15 to 25 seconds past the minute, so visitors are spread out.
+// The server gets a new file from NDW every POLL_MINUTES, counted on the clock, 8 seconds
+// past the minute. Pages ask for it 15 to 25 seconds past that minute, so visitors are
+// spread out. Asking more often does no harm: the server then answers with what it has.
 const MINUTE = 60_000;
 const alertsOn = () => settings.areaAlert || Object.keys(settings.watched).length > 0;
 let pollTimer, polling = false;
@@ -317,8 +319,8 @@ async function poll() {
   await update();
   polling = false;
   renderFreshness();
-  const minutes = loadError ? 1 : POLL_MINUTES;
-  const next = (Math.floor(Date.now() / MINUTE) + minutes) * MINUTE + 15_000 + Math.random() * 10_000;
+  const interval = (loadError ? 1 : POLL_MINUTES) * MINUTE;
+  const next = (Math.floor((Date.now() - 15_000) / interval) + 1) * interval + 15_000 + Math.random() * 10_000;
   // Nothing to show yet: try again soon. That does not lead to more requests to NDW.
   pollTimer = setTimeout(poll, points.length ? next - Date.now() : 8_000);
 }

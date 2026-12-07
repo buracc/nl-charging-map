@@ -45,11 +45,12 @@ Browsers may not read opendata.ndw.nu directly, because it sends no CORS headers
 | Addresses, coordinates and plugs | about 3.3 MB | on the first visit, and again about once a day |
 | Details of the place you open | about 20 kB | when you open it |
 
-This happens in one place (a Durable Object), so NDW gets at most one request a minute, however many people have the page open. When nobody has it open, NDW gets none. The local version uses the same code, in [`shared/`](shared/).
+This happens in one place (a Durable Object), so NDW gets at most one request every `POLL_MINUTES` (2 minutes on the public site), however many people have the page open or reload it. When nobody has it open, NDW gets none. The local version uses the same code, in [`shared/`](shared/).
 
 The Worker only answers the website in `ALLOWED_ORIGIN`. Its address is not in the source code, and the local version does not use it. If you fork this project, please use your own Worker:
 
 1. In `worker/wrangler.toml`, set `ALLOWED_ORIGIN` to `https://<your GitHub name>.github.io`. In `shared/feed.mjs`, set `PROJECT` to the address of your repository, so NDW can see who is asking.
+   `POLL_MINUTES` in `worker/wrangler.toml` is the number of minutes between requests to NDW.
 2. Put the Worker online. The free Cloudflare plan is enough. The last command prints its address.
 
    ```bash
@@ -59,7 +60,7 @@ The Worker only answers the website in `ALLOWED_ORIGIN`. Its address is not in t
 
 3. In your repository, under **Settings > Secrets and variables > Actions > Variables**, add:
    - `DATA_URL`: the address of your Worker
-   - `POLL_MINUTES`: minutes between updates (optional, 1 if you leave it out)
+   - `POLL_MINUTES`: minutes between updates of the page (1 if you leave it out). Use the same number as in `worker/wrangler.toml`
 4. Under **Settings > Pages**, choose **GitHub Actions** as the source, then run the **Publish to GitHub Pages** workflow. Run it again after changing a variable.
 
 ## Good to know

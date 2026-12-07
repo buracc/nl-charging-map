@@ -7,6 +7,8 @@ preview_urls = false
 [vars]
 # The only website that may use this Worker. Change it if you fork the project.
 ALLOWED_ORIGIN = "https://buracc.github.io"
+# Minutes between requests to NDW. Use the same number as the POLL_MINUTES variable on GitHub.
+POLL_MINUTES = "2"
 
 [[durable_objects.bindings]]
 name = "FEED"
