@@ -26,7 +26,8 @@ async function latestFile(ctx) {
   // It also holds when NDW refuses: no retries until the next file is due.
   await cache.put(ASKED, new Response('', { headers: { 'Cache-Control': `max-age=${secondsUntilNextFile()}` } }));
   try {
-    const upstream = await fetch(FEED);
+    // no-store: Cloudflare would otherwise keep .gz files for hours by itself.
+    const upstream = await fetch(FEED, { cache: 'no-store' });
     if (!upstream.ok) {
       await upstream.body?.cancel();
       throw new Error(`NDW answered ${upstream.status}`);

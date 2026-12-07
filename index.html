@@ -212,7 +212,7 @@ function relayThread() {
   let previous = null;
   onmessage = async ({ data: url }) => {
     try {
-      const res = await fetch(url, { cache: 'no-cache' });
+      const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(45_000) }); // a stuck download must not stop updates
       if (!res.ok) throw new Error((await res.text()).trim() || `error ${res.status}`);
       const dataTime = new Date(res.headers.get('Last-Modified') || Date.now()).toISOString();
       if (dataTime === previous) { await res.body.cancel(); return postMessage({ dataTime }); }
