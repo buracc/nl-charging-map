@@ -69,6 +69,7 @@
   #alerts .row:hover { background: #d8ece2; }
   .link { border: 0; background: none; padding: 4px 0; color: var(--free); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 
+  #detail { min-height: 100%; } /* so it can scroll to the top before it is filled */
   .actions { display: flex; gap: 8px; margin: 14px 0; flex-wrap: wrap; }
   .evse { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
   .dot { width: 12px; height: 12px; border-radius: 50%; }
@@ -88,6 +89,7 @@
     #mapwrap { order: -1; }
     #panel { border-right: 0; border-top: 1px solid var(--line); overflow-y: auto; }
     #content { overflow: visible; flex: none; }
+    #detail { min-height: 50dvh; }
     #legend { grid-template-columns: auto auto; gap: 4px 12px; font-size: 12px; left: 8px; top: 8px; }
     input[type=search], select, .btn { height: 44px; font-size: 16px; }
   }
